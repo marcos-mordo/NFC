@@ -1,0 +1,16 @@
+# Plantilla de configuración de firma para releases Android.
+#
+# 1. Generar keystore (una sola vez, GUARDARLO SEGURO Y EN BACKUP):
+#    keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 \
+#            -validity 10000 -alias upload
+#
+# 2. Copiar este archivo a `key.properties` (NO commitear — está en .gitignore).
+#
+# 3. Rellenar las rutas y credenciales reales. NUNCA en repo.
+#
+# 4. El `signingConfig` de `app/build.gradle.kts` lee estos valores.
+
+storePassword=cambiar
+keyPassword=cambiar
+keyAlias=upload
+storeFile=../upload-keystore.jks

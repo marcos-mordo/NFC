@@ -1,0 +1,780 @@
+// =====================================================================
+//  NFC Transporte — Esquema de base de datos
+//  PostgreSQL 16 + Prisma 6
+// =====================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------
+//  ENUMS
+// ---------------------------------------------------------------------
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+  DELETED
+}
+
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+  APPLE
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+  OPERATOR
+  VIEWER
+  SUPPORT
+}
+
+enum CardType {
+  PHYSICAL_NFC
+  VIRTUAL_HCE
+  VIRTUAL_QR
+}
+
+enum CardStatus {
+  ACTIVE
+  BLOCKED
+  LOST
+  EXPIRED
+  PENDING_ACTIVATION
+}
+
+enum ChipType {
+  MIFARE_CLASSIC
+  MIFARE_DESFIRE
+  MIFARE_ULTRALIGHT
+  NTAG_213
+  NTAG_215
+  NTAG_216
+  CALYPSO
+  UNKNOWN
+}
+
+enum TransactionType {
+  RECHARGE
+  TRIP_FARE
+  BONUS_PURCHASE
+  REFUND
+  ADJUSTMENT_CREDIT
+  ADJUSTMENT_DEBIT
+  TRANSFER_IN
+  TRANSFER_OUT
+}
+
+enum TransactionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  REVERSED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CARD_STRIPE
+  GOOGLE_PAY
+  APPLE_PAY
+  CASH_OPERATOR
+  BANK_TRANSFER
+  CONCESIONARIO_GATEWAY
+}
+
+enum TripStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  FRAUD_FLAGGED
+}
+
+enum ValidatorStatus {
+  ONLINE
+  OFFLINE
+  MAINTENANCE
+  DECOMMISSIONED
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  OPEN
+  IN_REVIEW
+  RESOLVED
+  CLOSED
+  REJECTED
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  FAILED_LOGIN
+  PERMISSION_CHANGE
+  CARD_BLOCK
+  CARD_UNBLOCK
+  RECHARGE_MANUAL
+  REFUND
+  EXPORT_DATA
+  SECURITY_EVENT
+  TWO_FA_ENABLED
+  TWO_FA_DISABLED
+  PASSWORD_RESET
+  EMAIL_VERIFIED
+  INCIDENT_RESOLVED
+}
+
+enum VerificationTokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum ServiceAlertType {
+  STRIKE
+  DELAY
+  ROUTE_CHANGE
+  STOP_CLOSED
+  MAINTENANCE
+  GENERAL
+}
+
+enum ServiceAlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// ---------------------------------------------------------------------
+//  USUARIOS Y AUTENTICACIÓN
+// ---------------------------------------------------------------------
+
+model User {
+  id                String       @id @default(uuid()) @db.Uuid
+  email             String       @unique @db.Citext
+  emailVerifiedAt   DateTime?
+  passwordHash      String?      // null si solo OAuth
+  authProvider      AuthProvider @default(LOCAL)
+  providerId        String?      // sub de Google/Apple
+  firstName         String       @db.VarChar(100)
+  lastName          String       @db.VarChar(100)
+  phone             String?      @db.VarChar(30)
+  dni               String?      @unique @db.VarChar(20) // pseudonimizado en logs
+  birthDate         DateTime?    @db.Date
+  status            UserStatus   @default(PENDING_VERIFICATION)
+  locale            String       @default("es-ES") @db.VarChar(10)
+  pushToken         String?
+  lastLoginAt       DateTime?
+  lastLoginIp       String?      @db.Inet
+  failedLoginCount  Int          @default(0)
+  lockedUntil       DateTime?
+  acceptedTermsAt   DateTime?
+  acceptedPrivacyAt DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  cards               Card[]
+  virtualCards        VirtualCard[]
+  trips               Trip[]
+  transactions        Transaction[]
+  recharges           RechargeHistory[]
+  incidents           Incident[]   @relation("IncidentReporter")
+  refreshTokens       RefreshToken[]
+  oauthIdentities     OAuthIdentity[]
+  verificationTokens  VerificationToken[]
+  notifications       Notification[]
+
+  @@index([status])
+  @@index([authProvider, providerId])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+/**
+ * Tokens de un solo uso para verificación de email y reset de contraseña.
+ * Se almacena sólo el `tokenHash` (sha256) — el plaintext se envía al usuario por email
+ * y nunca se persiste. Cualquier uso (válido o no) marca `consumedAt` para forzar
+ * tokens de un solo uso.
+ */
+model VerificationToken {
+  id          String                   @id @default(uuid()) @db.Uuid
+  userId      String                   @db.Uuid
+  purpose     VerificationTokenPurpose
+  tokenHash   String                   @unique
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  ipAddress   String?                  @db.Inet
+  userAgent   String?
+  createdAt   DateTime                 @default(now())
+
+  user        User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("verification_tokens")
+}
+
+/**
+ * Notificaciones in-app + log de envíos push. Persistir aquí permite que el
+ * usuario vea historial en la app y que el admin audite envíos.
+ */
+model Notification {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  channel   String   @db.VarChar(20) // 'push' | 'in_app' | 'email'
+  title     String   @db.VarChar(200)
+  body      String
+  data      Json?
+  readAt    DateTime?
+  sentAt    DateTime?
+  failureReason String?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model OAuthIdentity {
+  id          String       @id @default(uuid()) @db.Uuid
+  userId      String       @db.Uuid
+  provider    AuthProvider
+  providerId  String
+  email       String?      @db.Citext
+  rawProfile  Json?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerId])
+  @@index([userId])
+  @@map("oauth_identities")
+}
+
+model RefreshToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  tokenHash   String    @unique // sha256 del token
+  deviceId    String?   @db.VarChar(100)
+  userAgent   String?
+  ipAddress   String?   @db.Inet
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  replacedBy  String?   @db.Uuid // rotación: id del nuevo token
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// ---------------------------------------------------------------------
+//  ADMINISTRADORES Y PERMISOS (RBAC)
+// ---------------------------------------------------------------------
+
+model Admin {
+  id               String      @id @default(uuid()) @db.Uuid
+  email            String      @unique @db.Citext
+  passwordHash     String
+  firstName        String      @db.VarChar(100)
+  lastName         String      @db.VarChar(100)
+  role             AdminRole
+  isActive         Boolean     @default(true)
+  /// TOTP secret cifrado con AES-256-GCM (CryptoService AAD 'totp-secret-v1').
+  /// El plaintext NUNCA se persiste — sólo descifrado en memoria al verificar.
+  totpSecretEnc    String?
+  totpEnabled      Boolean     @default(false)
+  lastLoginAt      DateTime?
+  lastLoginIp      String?     @db.Inet
+  failedLoginCount Int         @default(0)
+  lockedUntil      DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  deletedAt        DateTime?
+
+  permissions      AdminPermission[]
+  auditLogs        AuditLog[]
+  resolvedIncidents Incident[] @relation("IncidentResolver")
+  manualRecharges  RechargeHistory[] @relation("ManualRecharge")
+  totpBackupCodes  TotpBackupCode[]
+
+  @@index([role])
+  @@index([isActive])
+  @@map("admins")
+}
+
+/**
+ * Códigos de respaldo TOTP de un solo uso.
+ * Se generan 10 al activar 2FA. El plaintext se muestra UNA VEZ al admin
+ * para guardar; en BD se almacena sha256(code).
+ *
+ * Al usar uno, se marca `usedAt` — no se puede reutilizar.
+ * Si quedan < 3, la UI sugiere regenerar (cualquier regeneración invalida
+ * todos los anteriores).
+ */
+model TotpBackupCode {
+  id        String   @id @default(uuid()) @db.Uuid
+  adminId   String   @db.Uuid
+  codeHash  String   @unique
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, usedAt])
+  @@map("totp_backup_codes")
+}
+
+model Permission {
+  id          String  @id @default(uuid()) @db.Uuid
+  code        String  @unique @db.VarChar(80) // ej: "cards:block", "users:export"
+  resource    String  @db.VarChar(40)
+  action      String  @db.VarChar(40)
+  description String?
+
+  admins      AdminPermission[]
+
+  @@index([resource])
+  @@map("permissions")
+}
+
+model AdminPermission {
+  adminId      String     @db.Uuid
+  permissionId String     @db.Uuid
+  grantedAt    DateTime   @default(now())
+  grantedBy    String?    @db.Uuid
+
+  admin        Admin      @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([adminId, permissionId])
+  @@map("admin_permissions")
+}
+
+// ---------------------------------------------------------------------
+//  TARJETAS FÍSICAS Y VIRTUALES
+// ---------------------------------------------------------------------
+
+model Card {
+  id              String     @id @default(uuid()) @db.Uuid
+  userId          String?    @db.Uuid  // null si no asignada
+  type            CardType
+  status          CardStatus @default(PENDING_ACTIVATION)
+  uid             String?    @unique @db.VarChar(40)  // UID NFC físico (hex)
+  serialNumber    String?    @unique @db.VarChar(60)  // serie impresa
+  chipType        ChipType?
+  alias           String?    @db.VarChar(60)          // "Tarjeta de Juan", "Trabajo"
+  issuedAt        DateTime?
+  expiresAt       DateTime?
+  activatedAt     DateTime?
+  blockedAt       DateTime?
+  blockReason     String?
+  lastUsedAt      DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  user            User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  balance         Balance?
+  trips           Trip[]
+  transactions    Transaction[]
+  recharges       RechargeHistory[]
+  virtualCard     VirtualCard?
+
+  @@index([userId])
+  @@index([status])
+  @@index([type])
+  @@map("cards")
+}
+
+model VirtualCard {
+  id                String     @id @default(uuid()) @db.Uuid
+  userId            String     @db.Uuid
+  cardId            String     @unique @db.Uuid       // 1-a-1 con Card de tipo VIRTUAL_*
+  tokenizedId       String     @unique @db.VarChar(80)  // identificador opaco (no PII)
+  encryptionKeyId   String     @db.VarChar(60)            // referencia a clave en KMS
+  currentTokenHash  String?    @db.VarChar(128)           // hash del token activo (HCE/QR)
+  tokenIssuedAt     DateTime?
+  tokenExpiresAt    DateTime?
+  rotationCount     Int        @default(0)
+  deviceFingerprint String?    @db.VarChar(120)           // binding al dispositivo
+  platform          String?    @db.VarChar(20)            // "android" | "ios"
+  isActive          Boolean    @default(true)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  user              User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  card              Card       @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenExpiresAt])
+  @@map("virtual_cards")
+}
+
+model Balance {
+  id              String   @id @default(uuid()) @db.Uuid
+  cardId          String   @unique @db.Uuid
+  amountCents     Int      @default(0) // céntimos de €
+  currency        String   @default("EUR") @db.VarChar(3)
+  version         Int      @default(0) // optimistic locking
+  lastMovementAt  DateTime?
+  updatedAt       DateTime @updatedAt
+
+  card            Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@map("balances")
+}
+
+// ---------------------------------------------------------------------
+//  BONOS (productos tarifarios)
+// ---------------------------------------------------------------------
+
+model FarePlan {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique @db.VarChar(40)   // "BONO_30D", "TRIP_NORMAL"
+  name            String   @db.VarChar(120)
+  description     String?
+  priceCents      Int
+  currency        String   @default("EUR") @db.VarChar(3)
+  tripsIncluded   Int?     // null = ilimitado durante validez
+  validityDays    Int?     // null = sin caducidad
+  isActive        Boolean  @default(true)
+  appliesToLines  String[] // códigos de líneas; vacío = todas
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  bonusPurchases  BonusPurchase[]
+
+  @@map("fare_plans")
+}
+
+model BonusPurchase {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @db.Uuid
+  cardId        String   @db.Uuid
+  farePlanId    String   @db.Uuid
+  transactionId String?  @db.Uuid
+  tripsRemaining Int?
+  validFrom     DateTime
+  validUntil    DateTime?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  farePlan      FarePlan @relation(fields: [farePlanId], references: [id])
+
+  @@index([userId])
+  @@index([cardId])
+  @@index([isActive, validUntil])
+  @@map("bonus_purchases")
+}
+
+// ---------------------------------------------------------------------
+//  VIAJES Y TRANSACCIONES
+// ---------------------------------------------------------------------
+
+model Trip {
+  id              String     @id @default(uuid()) @db.Uuid
+  userId          String?    @db.Uuid
+  cardId          String     @db.Uuid
+  vehicleId       String?    @db.Uuid
+  validatorId     String?    @db.Uuid
+  lineId          String?    @db.Uuid
+  routeId         String?    @db.Uuid
+  fareCents       Int        @default(0)
+  status          TripStatus @default(IN_PROGRESS)
+  boardedAt       DateTime   @default(now())
+  alightedAt      DateTime?
+  boardLat        Decimal?   @db.Decimal(10, 7)
+  boardLng        Decimal?   @db.Decimal(10, 7)
+  alightLat       Decimal?   @db.Decimal(10, 7)
+  alightLng       Decimal?   @db.Decimal(10, 7)
+  fraudScore      Int        @default(0) // 0-100
+  fraudReasons    String[]
+  /// True si fue transbordo gratuito (≤60min desde otro viaje en línea distinta).
+  /// El trip queda registrado pero con fareCents=0 → reporting separa "viajes
+  /// totales" vs "viajes facturados".
+  isTransfer      Boolean    @default(false)
+  metadata        Json?
+  createdAt       DateTime   @default(now())
+
+  user            User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  card            Card       @relation(fields: [cardId], references: [id])
+  vehicle         Vehicle?   @relation(fields: [vehicleId], references: [id])
+  validator       Validator? @relation(fields: [validatorId], references: [id])
+  line            Line?      @relation(fields: [lineId], references: [id])
+  route           Route?     @relation(fields: [routeId], references: [id])
+  transaction     Transaction?
+
+  @@index([userId, boardedAt])
+  @@index([cardId, boardedAt])
+  @@index([status])
+  @@index([fraudScore])
+  @@map("trips")
+}
+
+model Transaction {
+  id               String            @id @default(uuid()) @db.Uuid
+  userId           String?           @db.Uuid
+  cardId           String?           @db.Uuid
+  tripId           String?           @unique @db.Uuid
+  type             TransactionType
+  status           TransactionStatus @default(PENDING)
+  amountCents      Int               // positivo siempre; el signo lo da el type
+  currency         String            @default("EUR") @db.VarChar(3)
+  balanceBeforeCents Int?
+  balanceAfterCents  Int?
+  paymentMethod    PaymentMethod?
+  externalRef      String?           @db.VarChar(120) // id de Stripe / pasarela
+  idempotencyKey   String?           @unique @db.VarChar(80)
+  description      String?
+  failureReason    String?
+  metadata         Json?
+  processedAt      DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  user             User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  card             Card?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  trip             Trip?             @relation(fields: [tripId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([cardId, createdAt])
+  @@index([status])
+  @@index([type])
+  @@index([externalRef])
+  @@map("transactions")
+}
+
+model RechargeHistory {
+  id              String        @id @default(uuid()) @db.Uuid
+  userId          String?       @db.Uuid
+  cardId          String        @db.Uuid
+  transactionId   String?       @db.Uuid
+  amountCents     Int
+  currency        String        @default("EUR") @db.VarChar(3)
+  paymentMethod   PaymentMethod
+  source          String        @db.VarChar(40) // "mobile_app", "admin_manual", "kiosk", "concesionario"
+  manualByAdminId String?       @db.Uuid
+  notes           String?
+  createdAt       DateTime      @default(now())
+
+  user            User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  card            Card          @relation(fields: [cardId], references: [id])
+  manualByAdmin   Admin?        @relation("ManualRecharge", fields: [manualByAdminId], references: [id])
+
+  @@index([cardId, createdAt])
+  @@index([userId, createdAt])
+  @@map("recharge_history")
+}
+
+// ---------------------------------------------------------------------
+//  FLOTA Y RED DE TRANSPORTE
+// ---------------------------------------------------------------------
+
+model Vehicle {
+  id            String    @id @default(uuid()) @db.Uuid
+  fleetNumber   String    @unique @db.VarChar(40)
+  plate         String    @unique @db.VarChar(20)
+  model         String?   @db.VarChar(80)
+  capacity      Int?
+  isActive      Boolean   @default(true)
+  lastLat       Decimal?  @db.Decimal(10, 7)
+  lastLng       Decimal?  @db.Decimal(10, 7)
+  lastReportAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  validators    Validator[]
+  trips         Trip[]
+
+  @@index([isActive])
+  @@map("vehicles")
+}
+
+model Validator {
+  id                String          @id @default(uuid()) @db.Uuid
+  serialNumber      String          @unique @db.VarChar(60)
+  vehicleId         String?         @db.Uuid
+  lineId            String?         @db.Uuid    // línea operada actualmente
+  firmwareVersion   String?         @db.VarChar(40)
+  status            ValidatorStatus @default(OFFLINE)
+  /// SHA-256 del token de servicio. El plaintext sólo se muestra al admin UNA
+  /// vez al crear/rotar — luego se descarta. La app del validador lo guarda
+  /// en su almacenamiento.
+  serviceTokenHash  String?         @unique
+  serviceTokenIssuedAt DateTime?
+  lastSeenAt        DateTime?
+  lastSeenIp        String?         @db.Inet
+  lastSyncedAt      DateTime?
+  installedAt       DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  vehicle           Vehicle?        @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  line              Line?           @relation(fields: [lineId], references: [id], onDelete: SetNull)
+  trips             Trip[]
+
+  @@index([status])
+  @@index([vehicleId])
+  @@index([lineId])
+  @@index([serviceTokenHash])
+  @@map("validators")
+}
+
+model Line {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(20)   // "L1", "C2"
+  name        String   @db.VarChar(120)
+  color       String?  @db.VarChar(7)             // "#ff0000"
+  isActive    Boolean  @default(true)
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  routes      Route[]
+  trips       Trip[]
+  validators  Validator[]
+
+  @@map("lines")
+}
+
+model Route {
+  id          String   @id @default(uuid()) @db.Uuid
+  lineId      String   @db.Uuid
+  direction   String   @db.VarChar(10) // "FORWARD" | "RETURN"
+  name        String   @db.VarChar(120)
+  polyline    String?  // GeoJSON o polyline encoded
+  stops       Stop[]
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  line        Line     @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  trips       Trip[]
+
+  @@index([lineId])
+  @@map("routes")
+}
+
+model Stop {
+  id          String   @id @default(uuid()) @db.Uuid
+  routeId     String   @db.Uuid
+  code        String?  @db.VarChar(20)
+  name        String   @db.VarChar(120)
+  lat         Decimal  @db.Decimal(10, 7)
+  lng         Decimal  @db.Decimal(10, 7)
+  sequence    Int
+  createdAt   DateTime @default(now())
+
+  route       Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+
+  @@unique([routeId, sequence])
+  @@index([lat, lng])
+  @@map("stops")
+}
+
+// ---------------------------------------------------------------------
+//  INCIDENCIAS Y SOPORTE
+// ---------------------------------------------------------------------
+
+model Incident {
+  id              String           @id @default(uuid()) @db.Uuid
+  reporterUserId  String?          @db.Uuid
+  resolverAdminId String?          @db.Uuid
+  cardId          String?          @db.Uuid
+  tripId          String?          @db.Uuid
+  category        String           @db.VarChar(60)   // "payment", "card_lost", "validator_broken", "fraud"
+  severity        IncidentSeverity @default(LOW)
+  status          IncidentStatus   @default(OPEN)
+  title           String           @db.VarChar(200)
+  description     String
+  resolutionNotes String?
+  metadata        Json?
+  reportedAt      DateTime         @default(now())
+  resolvedAt      DateTime?
+  closedAt        DateTime?
+  updatedAt       DateTime         @updatedAt
+
+  reporterUser    User?            @relation("IncidentReporter", fields: [reporterUserId], references: [id], onDelete: SetNull)
+  resolverAdmin   Admin?           @relation("IncidentResolver", fields: [resolverAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, severity])
+  @@index([category])
+  @@index([reportedAt])
+  @@map("incidents")
+}
+
+// ---------------------------------------------------------------------
+//  AUDITORÍA
+// ---------------------------------------------------------------------
+
+/**
+ * Avisos operativos del Ayuntamiento al ciudadano:
+ * "Mañana huelga", "Línea L1 desviada por obras", etc.
+ *
+ * Visible vía endpoint público `/v1/service-alerts/active` y mostrado en la
+ * app del usuario en el header de Home. CRUD vía panel admin con
+ * `Permissions('lines:write')`.
+ */
+model ServiceAlert {
+  id            String               @id @default(uuid()) @db.Uuid
+  type          ServiceAlertType
+  severity      ServiceAlertSeverity @default(WARNING)
+  title         String               @db.VarChar(200)
+  body          String
+  lineIds       String[]             // vacío = afecta a toda la red
+  activeFrom    DateTime
+  activeUntil   DateTime?            // null = indefinido
+  createdByAdminId String?           @db.Uuid
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@index([activeFrom, activeUntil])
+  @@index([type])
+  @@map("service_alerts")
+}
+
+model AuditLog {
+  id          String      @id @default(uuid()) @db.Uuid
+  adminId     String?     @db.Uuid
+  actorType   String      @db.VarChar(20) // "admin" | "user" | "system"
+  actorId     String?     @db.Uuid
+  action      AuditAction
+  resource    String      @db.VarChar(60)  // "user", "card", "transaction"
+  resourceId  String?     @db.VarChar(60)
+  ipAddress   String?     @db.Inet
+  userAgent   String?
+  diff        Json?       // before/after sanitizado
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+
+  admin       Admin?      @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([actorType, actorId])
+  @@index([action])
+  @@index([resource, resourceId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

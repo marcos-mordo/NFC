@@ -1,0 +1,33 @@
+# Asignación por defecto de revisores por área.
+# El primer match en orden de aparición gana.
+# Usar GitHub teams cuando el proyecto esté en organización.
+
+# Por defecto, todos los cambios
+*                                @nfc-elpuerto/tech-leads
+
+# Backend específico
+/backend/                        @nfc-elpuerto/backend
+/backend/prisma/                 @nfc-elpuerto/backend @nfc-elpuerto/dba
+
+# Admin
+/admin/                          @nfc-elpuerto/frontend
+
+# Apps móviles
+/mobile/                         @nfc-elpuerto/mobile
+/validator/                      @nfc-elpuerto/mobile
+
+# Infra + producción
+/infra/                          @nfc-elpuerto/devops
+/.github/workflows/              @nfc-elpuerto/devops
+
+# Documentación
+/docs/                           @nfc-elpuerto/tech-leads
+/docs/RGPD_DPIA.md               @nfc-elpuerto/dpo @nfc-elpuerto/tech-leads
+/docs/SECURITY.md                @nfc-elpuerto/security
+/docs/OWASP_ASVS_L2.md           @nfc-elpuerto/security
+
+# Comercial
+/docs/PROPUESTA_AYUNTAMIENTO.md  @nfc-elpuerto/business
+/docs/PRESUPUESTO.md             @nfc-elpuerto/business
+/docs/CRONOGRAMA.md              @nfc-elpuerto/business
+/docs/PILOTO_PLAN.md             @nfc-elpuerto/business

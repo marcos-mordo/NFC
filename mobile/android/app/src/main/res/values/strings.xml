@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NFC Transporte</string>
+    <string name="nfc_card_service_description">Tarjeta de transporte NFC</string>
+    <string name="nfc_card_aid_group">Transporte El Puerto</string>
+</resources>

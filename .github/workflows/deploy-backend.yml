@@ -1,0 +1,134 @@
+name: Deploy backend (ECS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        description: 'Entorno destino'
+        default: 'staging'
+        options: ['staging', 'prod']
+
+concurrency:
+  group: deploy-backend-${{ github.event.inputs.environment || 'staging' }}
+  cancel-in-progress: false  # ESPERAR — no cancelar deploys en curso
+
+permissions:
+  id-token: write  # OIDC con AWS
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  ENVIRONMENT: ${{ github.event.inputs.environment || 'staging' }}
+  ECR_REPOSITORY: nfc-backend
+
+jobs:
+  deploy:
+    name: Build + push + deploy
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar credenciales AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login en ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Calcular tag
+        id: tag
+        run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Build + push imagen
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ steps.tag.outputs.value }}
+        run: |
+          docker build -t "$REGISTRY/$ECR_REPOSITORY:$TAG" \
+                       -t "$REGISTRY/$ECR_REPOSITORY:${ENVIRONMENT}-latest" \
+                       ./backend
+          docker push "$REGISTRY/$ECR_REPOSITORY:$TAG"
+          docker push "$REGISTRY/$ECR_REPOSITORY:${ENVIRONMENT}-latest"
+
+      - name: Renderizar task definition con nueva imagen
+        id: render
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "nfc-${ENVIRONMENT}-backend" \
+            --query 'taskDefinition' \
+            > task-def.json
+
+          # Eliminar campos read-only
+          jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+            task-def.json > clean.json
+
+          # Inyectar la nueva imagen
+          jq --arg img "${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${{ steps.tag.outputs.value }}" \
+            '.containerDefinitions[0].image = $img' clean.json > new-def.json
+
+          aws ecs register-task-definition --cli-input-json file://new-def.json > register-out.json
+          NEW_REVISION=$(jq -r '.taskDefinition.revision' register-out.json)
+          echo "task_def_arn=arn:aws:ecs:${AWS_REGION}:$(aws sts get-caller-identity --query Account --output text):task-definition/nfc-${ENVIRONMENT}-backend:${NEW_REVISION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run migrations (one-shot ECS task)
+        run: |
+          # Lanzar un task con override que ejecuta `prisma migrate deploy`
+          aws ecs run-task \
+            --cluster "nfc-${ENVIRONMENT}-cluster" \
+            --launch-type FARGATE \
+            --task-definition "${{ steps.render.outputs.task_def_arn }}" \
+            --network-configuration "$(cat <<JSON
+              awsvpcConfiguration={
+                subnets=[$(aws ec2 describe-subnets \
+                  --filters "Name=tag:Name,Values=nfc-${ENVIRONMENT}-private-*" \
+                  --query 'Subnets[].SubnetId' --output text | tr '\t' ',')],
+                securityGroups=[$(aws ec2 describe-security-groups \
+                  --filters "Name=tag:Name,Values=nfc-${ENVIRONMENT}-ecs-sg" \
+                  --query 'SecurityGroups[0].GroupId' --output text)]
+              }
+JSON
+            )" \
+            --overrides '{"containerOverrides":[{"name":"backend","command":["sh","-c","pnpm prisma migrate deploy"]}]}' \
+            --started-by "deploy-backend@${{ steps.tag.outputs.value }}" \
+            > migration-task.json
+
+          TASK_ARN=$(jq -r '.tasks[0].taskArn' migration-task.json)
+          aws ecs wait tasks-stopped --cluster "nfc-${ENVIRONMENT}-cluster" --tasks "$TASK_ARN"
+
+          EXIT=$(aws ecs describe-tasks --cluster "nfc-${ENVIRONMENT}-cluster" --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' --output text)
+          if [ "$EXIT" != "0" ]; then
+            echo "❌ Migration falló con exit $EXIT"
+            exit 1
+          fi
+          echo "✅ Migration OK"
+
+      - name: Update service (rolling)
+        run: |
+          aws ecs update-service \
+            --cluster "nfc-${ENVIRONMENT}-cluster" \
+            --service "nfc-${ENVIRONMENT}-backend-svc" \
+            --task-definition "${{ steps.render.outputs.task_def_arn }}" \
+            --force-new-deployment
+
+      - name: Esperar despliegue estable
+        run: |
+          aws ecs wait services-stable \
+            --cluster "nfc-${ENVIRONMENT}-cluster" \
+            --services "nfc-${ENVIRONMENT}-backend-svc"
+
+      - name: Smoke test
+        run: |
+          URL="https://api${{ env.ENVIRONMENT == 'prod' && '' || '-staging' }}.nfc-elpuerto.com/api/v1/health/ready"
+          curl --fail --show-error --silent --retry 5 --retry-delay 5 "$URL" || exit 1

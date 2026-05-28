@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+# Husky pre-commit hook — pasa todo lo staged por linters mínimos.
+# Si el hook falla, el commit no se crea. Para saltarlo (sólo emergencias):
+#   git commit --no-verify
+. "$(dirname -- "$0")/_/husky.sh"
+
+pnpm exec lint-staged

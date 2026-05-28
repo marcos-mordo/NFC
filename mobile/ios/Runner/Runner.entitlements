@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- NFC Tag Reading (lectura UID — único capability disponible para apps no-Apple Pay) -->
+  <key>com.apple.developer.nfc.readersession.formats</key>
+  <array>
+    <string>NDEF</string>
+    <string>TAG</string>
+  </array>
+
+  <!-- Sign in with Apple — el botón nativo requiere este entitlement -->
+  <key>com.apple.developer.applesignin</key>
+  <array>
+    <string>Default</string>
+  </array>
+
+  <!-- Apple Pay con el Merchant ID acordado en Apple Developer -->
+  <key>com.apple.developer.in-app-payments</key>
+  <array>
+    <string>merchant.com.elpuerto.nfctransporte</string>
+  </array>
+
+  <!-- Push notifications APNs (production vs development se inferiere por build type) -->
+  <key>aps-environment</key>
+  <string>production</string>
+
+  <!-- Universal Links — paths configurados en apple-app-site-association servido por backend -->
+  <key>com.apple.developer.associated-domains</key>
+  <array>
+    <string>applinks:app.nfc-elpuerto.local</string>
+  </array>
+</dict>
+</plist>

@@ -1,0 +1,112 @@
+version: 2
+
+# Dependabot — actualizaciones automáticas de dependencias.
+#
+# Política:
+#  - Una PR por ecosistema y semana (lunes 06:00 UTC = 08:00 Madrid).
+#  - Agrupar minor y patch en una sola PR para reducir ruido.
+#  - Major se publican como PR individual para evaluación.
+#  - Auto-asignar al equipo de seguridad para review.
+#  - Actions versionadas con SHA pinning recomendado en producción (manual).
+
+updates:
+  # ---- Backend NestJS ----
+  - package-ecosystem: "npm"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    groups:
+      backend-minor-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "backend"]
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+
+  # ---- Admin React ----
+  - package-ecosystem: "npm"
+    directory: "/admin"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    groups:
+      admin-minor-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "admin"]
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+
+  # ---- Mobile Flutter ----
+  - package-ecosystem: "pub"
+    directory: "/mobile"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "mobile"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  # ---- Validator Flutter ----
+  - package-ecosystem: "pub"
+    directory: "/validator"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "validator"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  # ---- GitHub Actions ----
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    labels: ["dependencies", "ci"]
+    commit-message:
+      prefix: "chore(ci)"
+
+  # ---- Docker (backend Dockerfile) ----
+  - package-ecosystem: "docker"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    labels: ["dependencies", "docker"]
+    commit-message:
+      prefix: "chore(docker)"
+
+  # ---- Terraform providers ----
+  - package-ecosystem: "terraform"
+    directory: "/infra/terraform/envs/staging"
+    schedule:
+      interval: "monthly"
+    labels: ["dependencies", "terraform"]
+    commit-message:
+      prefix: "chore(infra)"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/terraform/envs/prod"
+    schedule:
+      interval: "monthly"
+    labels: ["dependencies", "terraform"]
+    commit-message:
+      prefix: "chore(infra)"

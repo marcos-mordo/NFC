@@ -1,0 +1,76 @@
+name: Deploy admin (S3 + CloudFront)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'admin/**'
+      - '.github/workflows/deploy-admin.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        description: 'Entorno destino'
+        default: 'staging'
+        options: ['staging', 'prod']
+
+concurrency:
+  group: deploy-admin-${{ github.event.inputs.environment || 'staging' }}
+  cancel-in-progress: true
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  ENVIRONMENT: ${{ github.event.inputs.environment || 'staging' }}
+
+jobs:
+  deploy:
+    name: Build + sync + invalidate
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with: { version: '9.15.0' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: 'pnpm' }
+
+      - name: Build
+        working-directory: admin
+        env:
+          VITE_API_URL: https://api${{ env.ENVIRONMENT == 'prod' && '' || '-staging' }}.nfc-elpuerto.com/api/v1
+          VITE_APP_NAME: NFC Transporte — Admin (${{ env.ENVIRONMENT }})
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sincronizar a S3
+        run: |
+          BUCKET="nfc-${ENVIRONMENT}-admin-site"
+          # 1. Assets con hash (cacheables 1 año)
+          aws s3 sync admin/dist/assets/ "s3://$BUCKET/assets/" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --delete
+
+          # 2. HTML y resto sin cache (siempre fresco)
+          aws s3 sync admin/dist/ "s3://$BUCKET/" \
+            --exclude "assets/*" \
+            --cache-control "no-cache, no-store, must-revalidate" \
+            --delete
+
+      - name: Invalidar CloudFront
+        run: |
+          DIST_ID=$(aws cloudfront list-distributions \
+            --query "DistributionList.Items[?Comment=='nfc-${ENVIRONMENT} admin SPA'].Id | [0]" \
+            --output text)
+          aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*"

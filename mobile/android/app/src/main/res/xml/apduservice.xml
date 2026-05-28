@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuración del HCE Service: declara los AIDs (Application IDs) que la
+  app va a "emular" como tarjeta NFC. El validador del bus se configura para
+  buscar este AID al detectar un dispositivo.
+
+  AID: F0 4E 46 43 45 50 50 (= "NFCEPP" en ASCII; "EPP" = El Puerto Santa María)
+       Custom AID propietario en rango ISO 7816 / Proprietary.
+
+  En producción se acordará el AID definitivo con el operador.
+-->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/nfc_card_service_description"
+    android:requireDeviceUnlock="false">
+    <aid-group android:description="@string/nfc_card_aid_group" android:category="other">
+        <aid-filter android:name="F04E464345505000" />
+    </aid-group>
+</host-apdu-service>

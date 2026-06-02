@@ -27,7 +27,7 @@ dependencies:
   mobile_scanner: ^6.0.2
 
   # UI / kiosk
-  google_fonts: ^6.2.1
+  google_fonts: ^8.1.0
   wakelock_plus: ^1.2.10
 
   # Conectividad

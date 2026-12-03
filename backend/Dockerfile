@@ -3,7 +3,7 @@
 # =====================================================================
 
 # ---- Stage 1: deps ----
-FROM node:22-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
@@ -13,7 +13,7 @@ RUN pnpm install --frozen-lockfile --prod=false
 RUN pnpm prisma generate
 
 # ---- Stage 2: build ----
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 COPY --from=deps /app/node_modules ./node_modules
@@ -23,7 +23,7 @@ RUN pnpm build
 RUN pnpm prune --prod
 
 # ---- Stage 3: runtime ----
-FROM node:22-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 
 RUN apk add --no-cache openssl tini && \

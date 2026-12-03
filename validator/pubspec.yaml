@@ -23,7 +23,7 @@ dependencies:
   shared_preferences: ^2.3.4
 
   # NFC + QR
-  nfc_manager: ^3.5.0
+  nfc_manager: ^4.2.1
   mobile_scanner: ^6.0.2
 
   # UI / kiosk
